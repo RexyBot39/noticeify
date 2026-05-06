@@ -149,10 +149,18 @@ async function scanPage(url, options = {}) {
 
   try {
     onProgress(`Scanning ${url} — phase 1 (pre-consent)`);
-    const phase1 = await runPhase(browser, url, clientDomain, null, userAgent);
+    const phase1 = await withTimeout(
+      runPhase(browser, url, clientDomain, null, userAgent),
+      SCAN_TIMEOUT_MS,
+      `Phase 1 scan for ${url}`
+    );
 
     onProgress(`Scanning ${url} — phase 2 (post-consent)`);
-    const phase2 = await runPhase(browser, url, clientDomain, consentCookieJson, userAgent);
+    const phase2 = await withTimeout(
+      runPhase(browser, url, clientDomain, consentCookieJson, userAgent),
+      SCAN_TIMEOUT_MS,
+      `Phase 2 scan for ${url}`
+    );
 
     onProgress(`Scanning ${url} — analysing findings`);
     return buildFindings(url, phase1, phase2, clientDomain);
@@ -165,6 +173,15 @@ async function scanPage(url, options = {}) {
 // ---------------------------------------------------------------------------
 // Single phase execution
 // ---------------------------------------------------------------------------
+function withTimeout(promise, timeoutMs, label) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+  });
+
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 
 /**
  * Load a page and record all third-party activity.
