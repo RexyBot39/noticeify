@@ -37,13 +37,17 @@ import { vendorByDomain, vendorByCookie } from '../rules/known-vendors.js';
 // Configuration
 // ---------------------------------------------------------------------------
 
-const SCAN_TIMEOUT_MS   = 30_000;  // per-page timeout
-const NAV_TIMEOUT_MS    = 20_000;  // navigation timeout
-const IDLE_TIMEOUT_MS   = 3_000;   // wait for network idle after load
-const VIEWPORT          = { width: 1280, height: 800 };
+const SCAN_TIMEOUT_MS   = 45_000;  // per-page timeout (increased for slower sites)
+const NAV_TIMEOUT_MS    = 25_000;  // navigation timeout
+const IDLE_TIMEOUT_MS   = 5_000;   // wait for network idle after load (was 3s — increased)
+const POST_LOAD_WAIT_MS = 4_000;   // additional wait after idle for async/lazy pixels
+const SCROLL_WAIT_MS    = 1_500;   // wait after scroll to trigger intersection-observer pixels
+const VIEWPORT          = { width: 1440, height: 900 }; // larger viewport triggers more lazy pixels
 
-// Request types to ignore (not tracking-relevant)
-const IGNORED_TYPES = new Set(['image', 'font', 'stylesheet', 'media', 'websocket', 'ping']);
+// Request types to capture — NOTE: "ping" removed so sendBeacon() calls are recorded.
+// sendBeacon is the primary delivery mechanism for many modern tracking pixels (GA4,
+// Meta CAPI, TikTok). Dropping it was silently missing the most important signals.
+const IGNORED_TYPES = new Set(['font', 'stylesheet', 'media', 'websocket']);
 
 // Domains to always exclude from findings (CDN, browser internals, etc.)
 const EXCLUDED_DOMAINS  = new Set([
@@ -53,6 +57,66 @@ const EXCLUDED_DOMAINS  = new Set([
   'cdnjs.cloudflare.com', 'cdn.jsdelivr.net', 'unpkg.com',
   'fonts.googleapis.com', 'fonts.gstatic.com',
 ]);
+
+// ---------------------------------------------------------------------------
+// Real consumer Chrome user-agent
+// Rotating through several common versions so sites cannot fingerprint the scanner
+// ---------------------------------------------------------------------------
+const CONSUMER_USER_AGENTS = [
+  // Chrome 124 on Windows
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+  // Chrome 124 on macOS
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+  // Chrome 123 on Windows
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
+];
+
+function pickUserAgent(url) {
+  // Deterministic per-URL so both phases use the same UA
+  let h = 0;
+  for (let i = 0; i < url.length; i++) h = (h * 31 + url.charCodeAt(i)) >>> 0;
+  return CONSUMER_USER_AGENTS[h % CONSUMER_USER_AGENTS.length];
+}
+
+// ---------------------------------------------------------------------------
+// Chromium launch args — configured for maximum pixel visibility
+// ---------------------------------------------------------------------------
+const STEALTH_LAUNCH_ARGS = [
+  '--no-sandbox',
+  '--disable-setuid-sandbox',
+  '--disable-dev-shm-usage',
+
+  // ── Bot-detection bypass ──────────────────────────────────────────────────
+  '--disable-blink-features=AutomationControlled',  // removes navigator.webdriver signal
+  '--excludeSwitches=enable-automation',
+  '--disable-infobars',
+
+  // ── Third-party cookie acceptance ─────────────────────────────────────────
+  // Chrome 120+ blocks third-party cookies by default; pixels depend on them.
+  '--disable-features=BlockThirdPartyCookies,SameSiteByDefaultCookies,CookiesWithoutSameSiteMustBeSecure,ThirdPartyStoragePartitioning,PartitionedCookies',
+  '--enable-features=SameSiteDefaultChecks',
+
+  // ── Remove network restrictions ───────────────────────────────────────────
+  // NOTE: --disable-background-networking was previously present.
+  // It suppresses navigator.sendBeacon() which is the primary delivery mechanism
+  // for GA4, Meta Pixel, TikTok, and most modern pixels. REMOVED.
+  '--disable-web-security',                         // allow cross-origin pixel requests
+  '--allow-running-insecure-content',               // allow HTTP pixels on HTTPS pages
+  '--disable-mixed-content-autoupgrade',            // don't upgrade HTTP→HTTPS
+
+  // ── Remove privacy/safety filters that block trackers ────────────────────
+  '--disable-client-side-phishing-detection',       // Safe Browsing blocks known trackers
+  '--safebrowsing-disable-auto-update',
+  '--disable-features=SafeBrowsing',
+  '--disable-features=IsolateOrigins',              // allows cross-origin scripts to run
+  '--disable-site-isolation-trials',
+  '--disable-features=RendererCodeIntegrity',
+
+  // ── Performance (prevents resource pressure from triggering throttling) ───
+  '--disable-backgrounding-occluded-windows',
+  '--disable-renderer-backgrounding',
+  '--disable-ipc-flooding-protection',
+];
 
 // ---------------------------------------------------------------------------
 // Main scan function
@@ -76,23 +140,19 @@ async function scanPage(url, options = {}) {
     onProgress    = () => {},
   } = options;
 
+  const userAgent = pickUserAgent(url);
+
   const browser = await chromium.launch({
     headless: true,
-    args: [
-      '--no-sandbox',
-      '--disable-setuid-sandbox',
-      '--disable-dev-shm-usage',
-      '--disable-extensions',
-      '--disable-background-networking',  // suppress background requests
-    ],
+    args: STEALTH_LAUNCH_ARGS,
   });
 
   try {
     onProgress(`Scanning ${url} — phase 1 (pre-consent)`);
-    const phase1 = await runPhase(browser, url, clientDomain, null);
+    const phase1 = await runPhase(browser, url, clientDomain, null, userAgent);
 
     onProgress(`Scanning ${url} — phase 2 (post-consent)`);
-    const phase2 = await runPhase(browser, url, clientDomain, consentCookieJson);
+    const phase2 = await runPhase(browser, url, clientDomain, consentCookieJson, userAgent);
 
     onProgress(`Scanning ${url} — analysing findings`);
     return buildFindings(url, phase1, phase2, clientDomain);
@@ -115,14 +175,29 @@ async function scanPage(url, options = {}) {
  * @param {string|null} consentCookieJson  — null = pre-consent, string = post-consent
  * @returns {Promise<PhaseData>}
  */
-async function runPhase(browser, url, clientDomain, consentCookieJson) {
+async function runPhase(browser, url, clientDomain, consentCookieJson, userAgent) {
   const context = await browser.newContext({
     viewport:          VIEWPORT,
-    userAgent:         'Mozilla/5.0 (compatible; NoticeifyScanner/1.0)',
+    userAgent,
+    locale:            'en-US',
+    timezoneId:        'America/New_York',
     ignoreHTTPSErrors: true,
-    // Block geolocation, notifications etc. to simulate a clean real user
     permissions:       [],
     geolocation:       null,
+
+    // ── Extra HTTP headers that make requests look like a real browser ──────
+    // Missing these headers is one of the most reliable bot-detection signals.
+    extraHTTPHeaders: {
+      'Accept':                   'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+      'Accept-Language':          'en-US,en;q=0.9',
+      'Accept-Encoding':          'gzip, deflate, br',
+      'Sec-Fetch-Dest':           'document',
+      'Sec-Fetch-Mode':           'navigate',
+      'Sec-Fetch-Site':           'none',
+      'Sec-Fetch-User':           '?1',
+      'Upgrade-Insecure-Requests': '1',
+      'Cache-Control':            'max-age=0',
+    },
   });
 
   // If post-consent phase, inject the consent cookie so the site's own
@@ -142,6 +217,38 @@ async function runPhase(browser, url, clientDomain, consentCookieJson) {
   }
 
   const page = await context.newPage();
+
+  // ── navigator.webdriver override ─────────────────────────────────────────
+  // Playwright sets navigator.webdriver=true. GTM, Meta Pixel, TikTok, and
+  // many tag managers check this flag and skip firing for bots.
+  // addInitScript runs before any page JS so the override takes effect first.
+  await page.addInitScript(() => {
+    // Delete the webdriver property so it returns undefined (not false)
+    Object.defineProperty(navigator, 'webdriver', {
+      get: () => undefined,
+      configurable: true,
+    });
+    // Some detection libraries also check these
+    Object.defineProperty(navigator, 'plugins', {
+      get: () => [1, 2, 3, 4, 5], // non-empty plugin array
+    });
+    Object.defineProperty(navigator, 'languages', {
+      get: () => ['en-US', 'en'],
+    });
+    // Remove automation-related properties from window.chrome
+    if (window.chrome) {
+      window.chrome.runtime = window.chrome.runtime || {};
+    }
+  });
+
+  // ── Route bypass — allow all requests Chromium would normally block ───────
+  // Chromium's built-in filter list (same as uBlock, EasyList) can block known
+  // tracker domains before they reach our request listener. We intercept with
+  // route() and immediately continue so they are logged AND allowed to load.
+  await page.route('**/*', (route) => {
+    // Log the request then let it proceed — this bypasses any built-in blocking
+    route.continue();
+  });
 
   // ── Network request interception ────────────────────────────────────────
   const requests  = [];
@@ -198,7 +305,30 @@ async function runPhase(browser, url, clientDomain, consentCookieJson) {
   }
 
   // ── Wait for post-load scripts ────────────────────────────────────────────
-  await page.waitForTimeout(2000); // allow async script loads to settle
+  // 2s was insufficient — pixels like TikTok and Pinterest fire 3–5s after
+  // load via setTimeout or IntersectionObserver triggers on scroll.
+  await page.waitForTimeout(POST_LOAD_WAIT_MS);
+
+  // ── Scroll to trigger lazy-load and intersection-observer pixels ──────────
+  // Many pixels only fire when the user scrolls — simulate a real browse.
+  await page.evaluate(() => {
+    return new Promise((resolve) => {
+      const totalHeight = document.body?.scrollHeight || 3000;
+      const steps       = 8;
+      let   current     = 0;
+      const timer = setInterval(() => {
+        current += Math.ceil(totalHeight / steps);
+        window.scrollTo(0, current);
+        if (current >= totalHeight) {
+          clearInterval(timer);
+          window.scrollTo(0, 0); // scroll back to top
+          resolve();
+        }
+      }, 200);
+    });
+  }).catch(() => {});
+
+  await page.waitForTimeout(SCROLL_WAIT_MS);
 
   // ── Collect cookies ───────────────────────────────────────────────────────
   const cookies = await context.cookies();
