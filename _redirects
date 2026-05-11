@@ -1,13 +1,11 @@
 # Cloudflare Pages redirect rules
-# https://developers.cloudflare.com/pages/configuration/redirects/
 
-# Root → dashboard
-/                    /dashboard/index.html    200
-
-# Clean URL for banner script (no /core/ prefix needed)
+# Root serves index.html directly (no redirect needed — Cloudflare auto-serves index.html)
+# Keep these clean URL aliases for the CDN scripts
 /consent-loader.js   /core/consent-loader.js  200
 /consent-ui.js       /core/consent-ui.js      200
 /consent-logger.js   /core/consent-logger.js  200
+/consent-mode.js     /core/consent-mode.js    200
 
 # Admin portal
 /admin               /admin/index.html    200
