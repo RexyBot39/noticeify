@@ -131,6 +131,7 @@ app.use('/api/v1/scanner/run',    scannerRunLimit);
 
 app.use('/api/v1/consent', consentRoutes);
 app.use('/api/v1/scanner', scannerRoutes);
+app.use('/api/v1/scan',    scanPublicRoutes);
 
 // ---------------------------------------------------------------------------
 // Health check

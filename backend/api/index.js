@@ -16,6 +16,7 @@ import rateLimit     from 'express-rate-limit';
 import { healthCheck } from '../db/pool.js';
 import consentRoutes   from '../routes/consent.js';
 import scannerRoutes   from '../routes/scanner.js';
+import scanPublicRoutes from '../routes/scan-public.js';
 
 const app = express();
 
@@ -74,6 +75,7 @@ app.use('/api/v1/consent/export', dashboardReadLimit);
 // Routes
 app.use('/api/v1/consent', consentRoutes);
 app.use('/api/v1/scanner', scannerRoutes);
+app.use('/api/v1/scan',    scanPublicRoutes);
 
 // Health check
 app.get('/health', async (req, res) => {
