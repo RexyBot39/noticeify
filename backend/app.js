@@ -151,6 +151,17 @@ app.get('/health', async (req, res) => {
 });
 
 app.get('/metrics', (req, res) => {
+  // In production, require METRICS_TOKEN via Authorization: Bearer <token>
+  // If METRICS_TOKEN is not set in production, return 404 to hide the endpoint.
+  const token = process.env.METRICS_TOKEN;
+  if (process.env.NODE_ENV === 'production') {
+    if (!token) return res.status(404).json({ error: 'not_found' });
+    const provided = (req.headers['authorization'] || '').replace(/^Bearer\s+/i, '').trim();
+    if (!provided || provided !== token) {
+      return res.status(401).json({ error: 'unauthorized' });
+    }
+  }
+
   const m = getScannerWorkerMetrics();
   const lines = [
     '# HELP noticeify_scanner_claims_total Total claimed scanner jobs.',

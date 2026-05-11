@@ -159,7 +159,21 @@ async function stopScannerWorker() {
   }
   if (isProcessing) {
     metrics.failed += 1;
-    metrics.lastError = `worker_shutdown_timeout_${timeoutMs}ms`;
+    metrics.lastError = `worker_interrupted_shutdown_timeout`;
+    // Mark any still-running scan rows as failed so polling clients
+    // don't see indefinitely stuck 'running' jobs after a restart.
+    try {
+      await queryFn(
+        `UPDATE scanner_runs
+         SET status = 'failed',
+             error_message = 'worker_interrupted_shutdown_timeout',
+             completed_at = NOW()
+         WHERE status = 'running'`,
+        []
+      );
+    } catch (err) {
+      console.error('[ScannerWorker] Failed to mark interrupted runs:', err.message);
+    }
   }
   workerStarted = false;
 }
