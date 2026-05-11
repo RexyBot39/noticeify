@@ -54,14 +54,18 @@ button{font-family:var(--f);cursor:pointer}
 .pg{display:none}.pg.on{display:block}
 
 /* HERO */
-.hero{padding:68px 24px 52px;text-align:center;max-width:640px;margin:0 auto}
+.hero{display:grid;grid-template-columns:1fr 1fr;gap:40px;align-items:center;padding:54px 24px 52px;max-width:1060px;margin:0 auto}
+.hero-text{}
 .hbadge{display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:20px;background:var(--gl);color:var(--gd);font-size:11px;font-weight:500;margin-bottom:18px}
-.hdot{width:5px;height:5px;border-radius:50%;background:var(--green)}
-.hero h1{font-size:32px;font-weight:600;line-height:1.2;margin-bottom:12px;letter-spacing:-.5px}
+.hdot{width:5px;height:5px;border-radius:50%;background:var(--green);animation:hdot 2.4s ease-in-out infinite}
+@keyframes hdot{0%,100%{opacity:.5}50%{opacity:1}}
+.hero h1{font-size:34px;font-weight:600;line-height:1.2;margin-bottom:12px;letter-spacing:-.5px}
 .hero h1 em{font-style:normal;color:var(--green)}
-.hero-sub{font-size:14px;color:var(--text2);line-height:1.7;margin-bottom:24px;max-width:460px;margin-left:auto;margin-right:auto}
-.hero-btns{display:flex;gap:10px;justify-content:center;margin-bottom:28px;flex-wrap:wrap}
-.trust{display:flex;align-items:center;justify-content:center;gap:18px;font-size:11px;color:var(--text3);flex-wrap:wrap}
+.hero-sub{font-size:14px;color:var(--text2);line-height:1.7;margin-bottom:24px;max-width:420px}
+.hero-btns{display:flex;gap:10px;margin-bottom:28px;flex-wrap:wrap}
+.trust{display:flex;align-items:center;gap:14px;font-size:11px;color:var(--text3);flex-wrap:wrap}
+.hero-art{position:relative;aspect-ratio:520/420;background:var(--bg);border-radius:14px;overflow:hidden;border:.5px solid var(--b)}
+@media(max-width:760px){.hero{grid-template-columns:1fr}.hero-art{display:none}}
 
 /* CODE */
 .cb{background:var(--bg2);border-radius:var(--rl);padding:13px 15px;font-size:11px;font-family:var(--mono);color:var(--text2);border:.5px solid var(--b);line-height:1.9;text-align:left}
@@ -252,19 +256,22 @@ hr{border:none;border-top:.5px solid var(--b)}
 <!-- ═══ HOME ═══ -->
 <div id="pg-home" class="pg on">
   <div class="hero">
-    <div class="hbadge"><div class="hdot"></div>Built for Shopify stores</div>
-    <h1>Cookie consent that actually <em>blocks</em> tracking</h1>
-    <p class="hero-sub">Noticeify stops advertising pixels, analytics scripts, and third-party trackers from firing until your visitor says yes — then proves it with a timestamped audit trail.</p>
-    <div class="hero-btns">
-      <button class="btn btn-g btn-lg" onclick="show('signup')">Start for free</button>
-      <button class="btn btn-lg" onclick="show('app')">View live demo</button>
+    <div class="hero-text">
+      <div class="hbadge"><div class="hdot"></div>Built for Shopify stores</div>
+      <h1>Cookie consent that actually <em>blocks</em> tracking</h1>
+      <p class="hero-sub">Noticeify stops advertising pixels, analytics scripts, and third-party trackers from firing until your visitor says yes — then proves it with a timestamped audit trail.</p>
+      <div class="hero-btns">
+        <button class="btn btn-g btn-lg" onclick="show('signup')">Start for free</button>
+        <button class="btn btn-lg" onclick="show('app')">View live demo</button>
+      </div>
+      <div class="trust">
+        <span>&#9733; CCPA compliant</span>
+        <span>&#9733; GDPR &amp; US State Laws</span>
+        <span>&#9733; Google Consent Mode v2</span>
+        <span>&#9733; Free plan</span>
+      </div>
     </div>
-    <div class="trust">
-      <span>&#9733; CCPA compliant</span>
-      <span>&#9733; GDPR &amp; US State Laws</span>
-      <span>&#9733; Google Consent Mode v2</span>
-      <span>&#9733; Free plan</span>
-    </div>
+    <div class="hero-art" id="hero-receipt-art"></div>
   </div>
   <hr/>
   <div class="sec">
@@ -1874,5 +1881,79 @@ function pubScanAgain() {
   if (inp) { inp.value = ''; inp.focus(); }
 }
 </script>
+
+<!-- Hero Receipt Illustration (v2) -->
+<style>
+  @keyframes receiptScrollUp{0%{transform:translateY(0)}100%{transform:translateY(-160px)}}
+  @keyframes receiptBlink{0%,100%{opacity:.4}50%{opacity:1}}
+  .r-roll{animation:receiptScrollUp 24s linear infinite}
+  .r-cur{animation:receiptBlink 1.2s steps(2) infinite}
+</style>
+<script>
+(function(){
+  var el = document.getElementById('hero-receipt-art');
+  if(!el) return;
+
+  function makeRows() {
+    var stamps = ['ACCEPT','REJECT','CUSTOM','GPC','ACCEPT'];
+    var rows = '';
+    for(var i=0;i<18;i++){
+      var y = 80+i*30;
+      var stamp = stamps[i % stamps.length];
+      var sc = stamp==='REJECT'?'#a32d2d':stamp==='GPC'?'#185fa5':'#0023B0';
+      var sb = stamp==='REJECT'?'#fcebeb':stamp==='GPC'?'#e8f1fb':'#e8edff';
+      var h1 = (48+i).toString(16);
+      var m = (20+i)%60; var s = (7+i*3)%60;
+      rows += '<g>'
+        +'<text x="180" y="'+y+'" font-size="8" fill="#98988e" font-family="SF Mono,monospace">cns_018f2a'+h1+'</text>'
+        +'<text x="180" y="'+(y+10)+'" font-size="8" fill="#52524e" font-family="SF Mono,monospace">10:'+m+':'+s+' · v3.1</text>'
+        +'<rect x="290" y="'+(y-10)+'" width="50" height="16" rx="8" fill="'+sb+'"/>'
+        +'<text x="315" y="'+(y+1)+'" font-size="8" text-anchor="middle" font-weight="600" fill="'+sc+'" font-family="-apple-system,sans-serif">'+stamp+'</text>'
+        +'<line x1="180" y1="'+(y+18)+'" x2="340" y2="'+(y+18)+'" stroke="rgba(0,0,0,.05)"/>'
+        +'</g>';
+    }
+    return rows;
+  }
+
+  var lPerf = '', rPerf = '';
+  for(var i=0;i<30;i++){
+    lPerf += '<circle cx="170" cy="'+(20+i*13)+'" r="2"/>';
+    rPerf += '<circle cx="350" cy="'+(20+i*13)+'" r="2"/>';
+  }
+
+  el.innerHTML = '<svg viewBox="0 0 520 420" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:100%;display:block">'
+    +'<defs>'
+    +'<clipPath id="receiptClip"><rect x="170" y="20" width="180" height="380" rx="4"/></clipPath>'
+    +'<linearGradient id="fadeTop" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stop-color="#fff" stop-opacity="1"/><stop offset="100%" stop-color="#fff" stop-opacity="0"/></linearGradient>'
+    +'<linearGradient id="fadeBot" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stop-color="#fff" stop-opacity="0"/><stop offset="100%" stop-color="#fff" stop-opacity="1"/></linearGradient>'
+    +'</defs>'
+    +'<rect x="100" y="0" width="320" height="420" fill="#f8f8f5"/>'
+    +'<g clip-path="url(#receiptClip)">'
+    +'<g class="r-roll">'
+    +'<rect x="170" y="20" width="180" height="600" fill="#fff" stroke="rgba(0,0,0,.09)" stroke-width=".5"/>'
+    +'<text x="180" y="40" font-size="9" letter-spacing="1.2" font-weight="600" fill="#0023B0" font-family="-apple-system,sans-serif">CONSENT RECORD</text>'
+    +'<text x="180" y="56" font-size="11" font-weight="600" fill="#111" font-family="-apple-system,sans-serif">ocusleep.com</text>'
+    +'<line x1="180" y1="64" x2="340" y2="64" stroke="rgba(0,0,0,.09)"/>'
+    +makeRows()
+    +'</g></g>'
+    +'<rect x="170" y="20" width="180" height="40" fill="url(#fadeTop)"/>'
+    +'<rect x="170" y="360" width="180" height="40" fill="url(#fadeBot)"/>'
+    +'<g fill="#f8f8f5">'+lPerf+rPerf+'</g>'
+    +'<g transform="translate(395,300)">'
+    +'<circle r="48" fill="#fff" stroke="#14b8a6" stroke-width="1" opacity=".4"/>'
+    +'<circle r="40" fill="#fff" stroke="#14b8a6" stroke-width="1.4" stroke-dasharray="3 2"/>'
+    +'<text x="0" y="-6" font-size="8" text-anchor="middle" fill="#0d8a7d" letter-spacing="1.5" font-weight="600" font-family="-apple-system,sans-serif">PROVEN</text>'
+    +'<path d="M-12 4 L-3 13 L13 -5" stroke="#14b8a6" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+    +'</g>'
+    +'<g transform="translate(40,38)">'
+    +'<text font-size="9" letter-spacing="1.3" font-weight="600" fill="#98988e" font-family="-apple-system,sans-serif">EVERY EVENT</text>'
+    +'<text y="14" font-size="9" letter-spacing="1.3" font-weight="600" fill="#98988e" font-family="-apple-system,sans-serif">TIMESTAMPED</text>'
+    +'<line x1="0" y1="22" x2="60" y2="22" stroke="#0023B0" stroke-width="1.5"/>'
+    +'</g>'
+    +'<g transform="translate(395,80)"><rect class="r-cur" x="0" y="0" width="6" height="11" fill="#0023B0"/></g>'
+    +'</svg>';
+})();
+</script>
+
 </body>
 </html>
