@@ -571,3 +571,102 @@ router.get('/public', async (req, res) => {
 });
 
 export default router;
+
+// ---------------------------------------------------------------------------
+// POST /api/v1/scan/analyze
+// Accepts raw HTML from the browser (which can bypass Cloudflare) and runs
+// the full vendor analysis on it server-side.
+// Body: { url: string, html: string }
+// ---------------------------------------------------------------------------
+
+router.post('/analyze', async (req, res) => {
+  const { url: rawUrl, html, domain: clientDomain } = req.body || {};
+
+  if (!html || !rawUrl) {
+    return res.status(400).json({ error: 'url and html required' });
+  }
+
+  let targetUrl;
+  try {
+    targetUrl = new URL(rawUrl.startsWith('http') ? rawUrl : 'https://' + rawUrl).href;
+  } catch {
+    return res.status(400).json({ error: 'invalid_url' });
+  }
+
+  const domain = clientDomain || extractDomain(targetUrl);
+
+  try {
+    const vendors   = new Map();
+    const gtmIds    = extractGTMContainerId(html);
+    const scriptSrcs = extractScriptSrcs(html);
+    const inlineScripts = extractInlineScripts(html);
+    const iframes   = extractIframes(html, targetUrl);
+
+    for (const src of scriptSrcs) {
+      try {
+        const hostname = new URL(src, targetUrl).hostname;
+        if (!isThirdParty(new URL(src, targetUrl).href, targetUrl)) continue;
+        const vendor = matchVendorByDomain(hostname);
+        if (vendor && !vendors.has(vendor.id)) {
+          vendors.set(vendor.id, { ...vendor, detectedVia: 'script_src', scriptUrl: src, pages: [targetUrl] });
+        }
+      } catch {}
+    }
+
+    for (const script of inlineScripts) {
+      for (const vendor of matchVendorByInline(script)) {
+        if (!vendors.has(vendor.id)) {
+          vendors.set(vendor.id, { ...vendor, detectedVia: 'inline_script', pages: [targetUrl] });
+        }
+      }
+    }
+
+    for (const src of iframes) {
+      try {
+        const hostname = new URL(src).hostname;
+        const vendor = matchVendorByDomain(hostname);
+        if (vendor && !vendors.has(vendor.id)) {
+          vendors.set(vendor.id, { ...vendor, detectedVia: 'iframe', pages: [targetUrl] });
+        }
+      } catch {}
+    }
+
+    const noticeify = checkNoticeifyPresence(html);
+
+    // Fetch GTM containers found in the HTML
+    const gtmResults = [];
+    for (const containerId of gtmIds) {
+      const gtm = await fetchGTMContainer(containerId);
+      gtmResults.push(gtm);
+      if (gtm.tags?.length) {
+        for (const tag of gtm.tags) {
+          if (tag.vendor && !vendors.has(tag.vendorId)) {
+            vendors.set(tag.vendorId, {
+              ...tag.vendor,
+              detectedVia: `gtm_tag:${tag.tagName}`,
+              pages: [],
+            });
+          }
+        }
+      }
+    }
+
+    const pageResult = { url: targetUrl, vendors: Array.from(vendors.values()), gtmIds, noticeify };
+    const summary = aggregateFindings([pageResult], gtmResults, domain);
+
+    res.json({
+      domain,
+      targetUrl,
+      pagesScanned:       1,
+      gtmContainers:      gtmIds,
+      noticeifyInstalled: summary.noticeifyInstalled,
+      gcmConfigured:      summary.gcmConfigured,
+      totalVendors:       summary.totalVendors,
+      preConsentCount:    summary.preConsentCount,
+      findings:           summary.findings,
+    });
+  } catch (err) {
+    console.error('[AnalyzeHTML] Error:', err.message);
+    res.status(500).json({ error: 'analyze_failed', message: err.message });
+  }
+});
