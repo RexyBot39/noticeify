@@ -808,7 +808,7 @@ hr{border:none;border-top:.5px solid var(--b)}
             <div style="font-size:12px;font-weight:600;margin-bottom:8px">Using the API</div>
             <p style="font-size:11px;color:var(--text2);margin-bottom:10px">Pass your API key in the Authorization header on all requests.</p>
             <div style="font-family:var(--mono);font-size:11px;background:var(--bg2);padding:10px 12px;border-radius:var(--r);line-height:1.8;color:var(--text2)">
-              curl https://noticeify-w39k.vercel.app/api/v1/consent/stats \<br>
+              curl https://noticeify.vercel.app/api/v1/consent/stats \<br>
               &nbsp;&nbsp;-H <span style="color:var(--warn)">"Authorization: Bearer nfy_sk_..."</span>
             </div>
           </div>
@@ -1043,7 +1043,7 @@ hr{border:none;border-top:.5px solid var(--b)}
     </div></div>
     <div class="tp" id="d-gtm"><div class="card"><p style="font-size:12px;color:var(--text2);margin-bottom:11px">Create a Custom HTML tag firing on <strong>Consent Initialization — All Pages</strong>:</p><div class="cb">&lt;<span class="ct">script</span>&gt;<br>window.dataLayer=window.dataLayer||[];<br>function gtag(){dataLayer.push(arguments);}<br>gtag(<span class="cv">'consent'</span>,<span class="cv">'default'</span>,{<span class="cv">'ad_storage'</span>:<span class="cv">'denied'</span>,<span class="cv">'analytics_storage'</span>:<span class="cv">'denied'</span>,<span class="cv">'ad_user_data'</span>:<span class="cv">'denied'</span>,<span class="cv">'ad_personalization'</span>:<span class="cv">'denied'</span>,<span class="cv">'wait_for_update'</span>:500});<br>gtag(<span class="cv">'set'</span>,<span class="cv">'url_passthrough'</span>,true);<br>&lt;/<span class="ct">script</span>&gt;</div><p style="font-size:12px;color:var(--text2);margin-top:11px">For each marketing Custom HTML tag, add a trigger condition: <strong>CG - Has Marketing Consent equals true</strong>. Full guide in the repo at <code style="font-size:11px;font-family:var(--mono)">gtm/gtm-consent-config.js</code>.</p></div></div>
     <div class="tp" id="d-api"><div class="card"><div class="cb"><span style="color:var(--text3)">// Check consent</span><br>window.Noticeify.hasConsent(<span class="cv">'marketing'</span>); <span style="color:var(--text3)">// boolean</span><br><br><span style="color:var(--text3)">// Get full consent record</span><br>window.Noticeify.getConsent();<br><br><span style="color:var(--text3)">// Open preference center</span><br>window.Noticeify.openPreferences();<br><br><span style="color:var(--text3)">// React to changes</span><br>window.Noticeify.onConsentChange(({ categories }) =&gt; {<br>&nbsp;&nbsp;if (categories?.analytics) initGA4();<br>&nbsp;&nbsp;if (categories?.marketing) loadMetaPixel();<br>});<br><br><span style="color:var(--text3)">// Withdraw consent</span><br>window.Noticeify.withdrawConsent();</div></div></div>
-    <div class="tp" id="d-scan"><div class="card"><p style="font-size:12px;color:var(--text2);margin-bottom:11px">The scanner runs automatically every Monday. To trigger manually:</p><div class="cb" style="margin-bottom:11px"><span style="color:var(--text3)"># Trigger via API</span><br>curl -X POST https://noticeify-w39k.vercel.app/api/v1/scanner/run/CLIENT_ID \<br>&nbsp;&nbsp;-H <span class="cv">"Authorization: Bearer YOUR_KEY"</span></div><p style="font-size:12px;color:var(--text2)">Or go to <strong>GitHub &rarr; Actions &rarr; ConsentGuard Scanner &rarr; Run workflow</strong>. Results post to the dashboard and store in Supabase.</p></div></div>
+    <div class="tp" id="d-scan"><div class="card"><p style="font-size:12px;color:var(--text2);margin-bottom:11px">The scanner runs automatically every Monday. To trigger manually:</p><div class="cb" style="margin-bottom:11px"><span style="color:var(--text3)"># Trigger via API</span><br>curl -X POST https://noticeify.vercel.app/api/v1/scanner/run/CLIENT_ID \<br>&nbsp;&nbsp;-H <span class="cv">"Authorization: Bearer YOUR_KEY"</span></div><p style="font-size:12px;color:var(--text2)">Or go to <strong>GitHub &rarr; Actions &rarr; ConsentGuard Scanner &rarr; Run workflow</strong>. Results post to the dashboard and store in Supabase.</p></div></div>
   </div>
 </div>
 
@@ -1510,7 +1510,7 @@ document.head.appendChild(style);
 
 // ── Real scanner engine — calls Noticeify API via Server-Sent Events ────────
 
-const API_BASE = 'https://noticeify-w39k.vercel.app';
+const API_BASE = 'https://noticeify.vercel.app';
 
 function logScanStep(msg, type, logId) {
   const log = document.getElementById(logId || 'scan-log');
