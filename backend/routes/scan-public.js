@@ -210,20 +210,31 @@ async function fetchPage(url, timeout = 8000) {
     const res = await fetch(url, {
       signal: controller.signal,
       headers: {
-        'User-Agent':       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        'Accept':           'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language':  'en-US,en;q=0.9',
-        'Accept-Encoding':  'gzip, deflate, br',
-        'Cache-Control':    'no-cache',
-        'Sec-Fetch-Dest':   'document',
-        'Sec-Fetch-Mode':   'navigate',
-        'Sec-Fetch-Site':   'none',
+        'User-Agent':                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        'Accept':                    'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+        'Accept-Language':           'en-US,en;q=0.9',
+        'Accept-Encoding':           'gzip, deflate, br',
+        'Cache-Control':             'no-cache',
+        'Pragma':                    'no-cache',
+        'Sec-CH-UA':                 '"Chromium";v="124", "Google Chrome";v="124"',
+        'Sec-CH-UA-Mobile':          '?0',
+        'Sec-CH-UA-Platform':        '"macOS"',
+        'Sec-Fetch-Dest':            'document',
+        'Sec-Fetch-Mode':            'navigate',
+        'Sec-Fetch-Site':            'none',
+        'Sec-Fetch-User':            '?1',
+        'Upgrade-Insecure-Requests': '1',
       },
       redirect: 'follow',
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    // Accept any response — even 4xx pages may contain inline scripts.
     const html = await res.text();
-    return { html, finalUrl: res.url, ok: true };
+    const status = res.status;
+    const isChallenge = status === 403 || status === 503 ||
+      html.includes('cf-browser-verification') ||
+      html.includes('Checking your browser') ||
+      html.length < 500;
+    return { html, finalUrl: res.url, ok: true, status, isChallenge };
   } catch (err) {
     return { html: '', finalUrl: url, ok: false, error: err.message };
   } finally {
@@ -278,8 +289,12 @@ async function fetchGTMContainer(containerId) {
 // ---------------------------------------------------------------------------
 
 async function analyseUrl(url, domain) {
-  const { html, finalUrl, ok, error } = await fetchPage(url);
-  if (!ok) return { url, error, vendors: [], gtmIds: [] };
+  const { html, finalUrl, ok, error, isChallenge, status } = await fetchPage(url);
+  if (!ok) return { url, error, vendors: [], gtmIds: [], failed: true };
+  // Still scan challenge pages — they may have inline scripts before the challenge fires
+  if (isChallenge) {
+    return { url: finalUrl, vendors: [], gtmIds: [], isChallenge: true, status };
+  }
 
   const vendors   = new Map(); // vendorId → vendor info
   const gtmIds    = extractGTMContainerId(html);
@@ -470,12 +485,16 @@ router.get('/public', async (req, res) => {
     progress('Loading homepage with realistic browser headers…');
     const homeResult = await analyseUrl(targetUrl, domain);
 
-    if (!homeResult.vendors && homeResult.error) {
+    if (homeResult.failed) {
       sendSSE(res, 'error', { message: `Could not reach ${domain}: ${homeResult.error}` });
       return res.end();
     }
 
-    progress(`Homepage loaded — found ${homeResult.vendors.length} third-party domains`);
+    if (homeResult.isChallenge) {
+      progress(`⚠ ${domain} returned a bot-protection page (status ${homeResult.status}) — results may be incomplete`);
+    } else {
+      progress(`Homepage loaded — found ${homeResult.vendors.length} third-party domains`);
+    }
 
     // Step 2: Scan homepage + 2 highest-signal e-commerce pages only
     // (keep total under Vercel's function timeout)
@@ -497,10 +516,10 @@ router.get('/public', async (req, res) => {
       const url = urlsToScan[i];
       progress(`[${i + 1}/${urlsToScan.length}] Checking ${new URL(url).pathname}…`);
       const result = await analyseUrl(url, domain);
-      if (!result.error) pageResults.push(result);
+      pageResults.push(result); // always push — even failed pages for debugging
     }
 
-    const pageCount = pageResults.filter(r => !r.error).length;
+    const pageCount = pageResults.filter(r => !r.failed && !r.isChallenge).length;
     const allGtmIds = [...new Set(pageResults.flatMap(r => r.gtmIds || []))];
     progress(`Crawled ${pageCount} pages — found ${allGtmIds.length > 0 ? allGtmIds.join(', ') : 'no'} GTM container(s)`);
 
