@@ -48,6 +48,13 @@ app.use('/api/v1/scanner', cors({
   maxAge:         86400,
 }));
 
+// Public scanner — open CORS (no auth, used by the marketing page EventSource)
+app.use('/api/v1/scan', cors({
+  origin:         '*',
+  methods:        ['GET', 'OPTIONS'],
+  allowedHeaders: ['Content-Type'],
+}));
+
 // Body parsing
 app.use(express.json({ limit: '32kb' }));
 
