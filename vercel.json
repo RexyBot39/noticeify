@@ -1,12 +1,16 @@
 {
   "version": 2,
-  "functions": {
-    "backend/api/index.js": {
-      "maxDuration": 60,
-      "includeFiles": "backend/**"
+  "builds": [
+    {
+      "src": "backend/api/index.js",
+      "use": "@vercel/node",
+      "config": {
+        "includeFiles": ["backend/**"],
+        "maxDuration": 60
+      }
     }
-  },
-  "rewrites": [
-    { "source": "/(.*)", "destination": "/backend/api/index.js" }
+  ],
+  "routes": [
+    { "src": "/(.*)", "dest": "backend/api/index.js" }
   ]
 }
