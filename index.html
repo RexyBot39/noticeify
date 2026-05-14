@@ -1599,7 +1599,7 @@ function runRealScan({ urlInput, logId, barId, lblId, onResult, onError }) {
     onError('Connection error — could not reach the scanner API. Please try again.');
   };
 
-  const timeout = setTimeout(() => { evtSource.close(); onError('Scan timed out.'); }, 90000);
+  const timeout = setTimeout(() => { evtSource.close(); onError('Scan timed out — the site may be slow to respond. Try again.'); }, 55000);
   evtSource.addEventListener('result', () => clearTimeout(timeout));
 
   return evtSource;

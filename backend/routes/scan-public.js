@@ -203,7 +203,7 @@ function checkGcmBeforeGtm(html) {
 // Fetch page with realistic headers (same as scanner bypass config)
 // ---------------------------------------------------------------------------
 
-async function fetchPage(url, timeout = 15000) {
+async function fetchPage(url, timeout = 8000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
   try {
@@ -240,7 +240,7 @@ async function fetchGTMContainer(containerId) {
   try {
     const res = await fetch(url, {
       headers: { 'User-Agent': 'Mozilla/5.0 (compatible; NoticeifyScanner/2.0)' },
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(6000),
     });
     const text = await res.text();
     // GTM JS contains the container config as a JSON blob
@@ -477,9 +477,9 @@ router.get('/public', async (req, res) => {
 
     progress(`Homepage loaded — found ${homeResult.vendors.length} third-party domains`);
 
-    // Step 2: Discover additional URLs to scan (key e-commerce pages)
-    const KEY_PATHS = ['/cart', '/checkout', '/collections', '/products', '/account',
-                       '/pages/privacy-policy', '/pages/terms'];
+    // Step 2: Scan homepage + 2 highest-signal e-commerce pages only
+    // (keep total under Vercel's function timeout)
+    const KEY_PATHS = ['/cart', '/checkout'];
     const urlsToScan = [targetUrl];
 
     for (const path of KEY_PATHS) {
@@ -489,7 +489,7 @@ router.get('/public', async (req, res) => {
       } catch {}
     }
 
-    progress(`Scanning ${urlsToScan.length} key pages (homepage + e-commerce paths)…`);
+    progress(`Scanning ${urlsToScan.length} key pages (homepage, cart, checkout)…`);
 
     // Step 3: Scan each URL
     const pageResults = [homeResult];
