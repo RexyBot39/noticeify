@@ -1604,16 +1604,37 @@ function runRealScan({ urlInput, logId, barId, lblId, onResult, onError }) {
     // Use iframe + postMessage to extract script tags from the page
     // Since we can't read cross-origin HTML directly, we send the URL to our
     // analyze endpoint with a flag to use allorigins.win as a proxy
-    step('Routing through privacy-safe fetch proxy…');
+    step('Routing through fetch proxy…');
 
-    try {
-      const proxyUrl = `https://api.allorigins.win/get?url=${encodeURIComponent(rawUrl)}`;
-      const proxyResp = await fetch(proxyUrl, { signal: AbortSignal.timeout(15000) });
-      if (!proxyResp.ok) throw new Error('Proxy fetch failed');
-      const data = await proxyResp.json();
-      html = data.contents || '';
-    } catch (err) {
-      onError('Could not fetch the page through the proxy. The site may be blocking all automated access. Try a different URL.');
+    // Try multiple proxies in order
+    const proxies = [
+      async (u) => {
+        const r = await fetch(`https://corsproxy.io/?${encodeURIComponent(u)}`, { signal: AbortSignal.timeout(12000) });
+        if (!r.ok) throw new Error('corsproxy failed');
+        return r.text();
+      },
+      async (u) => {
+        const r = await fetch(`https://api.allorigins.win/get?url=${encodeURIComponent(u)}`, { signal: AbortSignal.timeout(12000) });
+        if (!r.ok) throw new Error('allorigins failed');
+        const d = await r.json(); return d.contents || '';
+      },
+      async (u) => {
+        const r = await fetch(`https://thingproxy.freeboard.io/fetch/${u}`, { signal: AbortSignal.timeout(12000) });
+        if (!r.ok) throw new Error('thingproxy failed');
+        return r.text();
+      },
+    ];
+
+    let lastErr = '';
+    for (const proxy of proxies) {
+      try {
+        html = await proxy(rawUrl);
+        if (html && html.length > 200) break;
+      } catch (e) { lastErr = e.message; html = ''; }
+    }
+
+    if (!html || html.length < 200) {
+      onError('Could not fetch ' + domain + ' through any proxy — Cloudflare is blocking all automated access to this site. The scanner works best on sites without aggressive bot protection.');
       return;
     }
 
