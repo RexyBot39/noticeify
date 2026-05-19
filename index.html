@@ -1791,23 +1791,36 @@ function runRealScan({ urlInput, logId, barId, lblId, onResult, onError }) {
     } catch (err) { onError('Parse error: ' + err.message); }
   });
 
-  // Listen for named 'error' SSE event sent by the server (e.g. bot-blocked, scan failed)
-  let serverErrorMsg = '';
+  // Listen for named 'error' SSE event sent by the server
+  // If it's a network/timeout error on the server side, fall back to client-side scan.
+  // Only show the error message for fatal scan failures (e.g. invalid URL).
   evtSource.addEventListener('error', (e) => {
-    try { serverErrorMsg = JSON.parse(e.data).message || ''; } catch {}
+    try {
+      const msg = JSON.parse(e.data).message || '';
+      const isNetworkError = /aborted|timeout|ECONNREFUSED|ENOTFOUND|fetch|network/i.test(msg);
+      if (isNetworkError) {
+        // Server couldn't reach the site — try from the browser instead
+        evtSource.close();
+        clearTimeout(timeout);
+        clientSideScan();
+      } else {
+        // Genuine scan error — show it
+        evtSource.close();
+        clearTimeout(timeout);
+        onError(msg);
+      }
+    } catch {
+      evtSource.close();
+      clearTimeout(timeout);
+      clientSideScan();
+    }
   });
 
-  // onerror fires when the connection closes unexpectedly OR after a named error event
+  // onerror fires on true connection failure (CORS, network down)
   evtSource.onerror = () => {
     evtSource.close();
     clearTimeout(timeout);
-    // If the server sent a named error event, show that message, not the generic one
-    if (serverErrorMsg) {
-      onError(serverErrorMsg);
-    } else {
-      // Connection truly failed (CORS, network, timeout) — fall back to client-side GTM scan
-      clientSideScan();
-    }
+    clientSideScan();
   };
 
   const timeout = setTimeout(() => { evtSource.close(); onError('Scan timed out — the site may be slow to respond. Try again.'); }, 55000);
