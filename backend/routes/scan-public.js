@@ -293,7 +293,9 @@ async function analyseUrl(url, domain) {
   if (!ok) return { url, error, vendors: [], gtmIds: [], failed: true };
   // Still scan challenge pages — they may have inline scripts before the challenge fires
   if (isChallenge) {
-    return { url: finalUrl, vendors: [], gtmIds: [], isChallenge: true, status };
+    // Even challenge/bot-block pages sometimes contain GTM IDs in the error HTML
+    const gtmFromBlock = html ? extractGTMContainerId(html) : [];
+    return { url: finalUrl, vendors: [], gtmIds: gtmFromBlock, isChallenge: true, status };
   }
 
   const vendors   = new Map(); // vendorId → vendor info
@@ -490,6 +492,18 @@ router.get('/public', async (req, res) => {
       return res.end();
     }
 
+    if (homeResult.isChallenge) {
+      // Try robots.txt and sitemap.xml — usually exempt from bot protection
+      for (const altPath of ['/robots.txt', '/sitemap.xml', '/sitemap_index.xml']) {
+        try {
+          const altUrl = new URL(altPath, targetUrl).href;
+          const alt = await fetchPage(altUrl, 8000);
+          if (alt.ok && !alt.isChallenge) {
+            extractGTMContainerId(alt.html).forEach(id => homeResult.gtmIds.push(id));
+          }
+        } catch {}
+      }
+    }
     if (homeResult.isChallenge) {
       progress(`⚠ ${domain} returned a bot-protection page (status ${homeResult.status}) — results may be incomplete`);
     } else {
