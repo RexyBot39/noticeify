@@ -1,7 +1,6 @@
 # Cloudflare Pages redirect rules
 
-# Root serves index.html directly (no redirect needed — Cloudflare auto-serves index.html)
-# Keep these clean URL aliases for the CDN scripts
+# CDN script aliases — allows <script src="/consent-loader.js"> without full path
 /consent-loader.js   /core/consent-loader.js  200
 /consent-ui.js       /core/consent-ui.js      200
 /consent-logger.js   /core/consent-logger.js  200
@@ -9,4 +8,3 @@
 
 # Admin portal
 /admin               /admin/index.html    200
-/admin/              /admin/index.html    200
