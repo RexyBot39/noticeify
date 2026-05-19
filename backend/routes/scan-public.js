@@ -456,6 +456,14 @@ function sendSSE(res, event, data) {
 // Uses SSE for live progress streaming
 // ---------------------------------------------------------------------------
 
+// Handle CORS preflight for EventSource
+router.options('/public', (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin',  '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Cache-Control');
+  res.sendStatus(204);
+});
+
 router.get('/public', async (req, res) => {
   const rawUrl = (req.query.url || '').trim();
   if (!rawUrl) {
@@ -475,7 +483,9 @@ router.get('/public', async (req, res) => {
   res.setHeader('Content-Type',  'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection',    'keep-alive');
-  res.setHeader('X-Accel-Buffering', 'no'); // disable Nginx buffering
+  res.setHeader('X-Accel-Buffering',           'no'); // disable Nginx buffering
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods','GET, OPTIONS');
   res.flushHeaders();
 
   const progress = (msg) => sendSSE(res, 'progress', { message: msg });

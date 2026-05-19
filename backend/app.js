@@ -131,6 +131,12 @@ app.use('/api/v1/scanner/run',    scannerRunLimit);
 
 app.use('/api/v1/consent', consentRoutes);
 app.use('/api/v1/scanner', scannerRoutes);
+// Public scan route — wide-open CORS so any origin can use EventSource
+app.use('/api/v1/scan', cors({
+  origin: '*',
+  methods: ['GET', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Cache-Control'],
+}));
 app.use('/api/v1/scan',    scanPublicRoutes);
 
 // ---------------------------------------------------------------------------
