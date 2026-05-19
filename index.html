@@ -1592,173 +1592,366 @@ function runRealScan({ urlInput, logId, barId, lblId, onResult, onError }) {
   // 2. We can inject a hidden script tag to load GTM and intercept its dataLayer
   // 3. We can also directly fetch the GTM container JS (public, no auth)
   async function clientSideScan() {
-    step('Site has bot protection — switching to browser-native GTM scan…');
+    step('Site has bot protection — switching to browser-native scan…');
 
     let domain = rawUrl;
     try { domain = new URL(rawUrl).hostname.replace(/^www\./, ''); } catch {}
 
-    // ── Step 1: Try to find GTM ID from the site ──────────────────────────
-    // Use a hidden iframe to load the page in the user's actual browser context.
-    // The browser (not Vercel) makes the request — Cloudflare allows it.
-    step('Loading site in browser context to find GTM container ID…');
+    // ── APPROACH 1: Inject a script into an iframe ────────────────────────
+    // We load the target page in a sandboxed iframe, then inject a script tag
+    // tag that runs in the page's own origin (same-origin script injection).
+    // Because the injected script runs same-origin with the iframe content,
+    // it can read document.scripts, window.dataLayer, loaded resources, etc.
+    // Results are posted back via window.postMessage.
+    step('Loading site in browser context — scanning for all tracking scripts…');
 
-    const gtmIds = await new Promise((resolve) => {
-      const ids = new Set();
+    const scanResults = await new Promise((resolve) => {
+      const TIMEOUT_MS = 15000;
+      const found = {
+        gtmIds:   [],
+        vendors:  [],
+        scripts:  [],
+        dataLayer: false,
+        noticeify: false,
+      };
+
+      // The detection script that runs inside the page
+      const INJECTED_SCRIPT = `
+(function() {
+  var results = {
+    gtmIds:    [],
+    scripts:   [],
+    dataLayer: false,
+    noticeify: false,
+    globals:   [],
+  };
+
+  // 1. Collect all script src attributes
+  var tags = document.querySelectorAll('script[src]');
+  for (var i = 0; i < tags.length; i++) {
+    results.scripts.push(tags[i].src);
+  }
+
+  // 2. Collect inline script content (first 500 chars each to limit postMessage size)
+  var inlines = document.querySelectorAll('script:not([src])');
+  for (var j = 0; j < inlines.length; j++) {
+    var txt = (inlines[j].textContent || '').trim().slice(0, 500);
+    if (txt) results.scripts.push('INLINE:' + txt);
+  }
+
+  // 3. Extract GTM IDs from the DOM
+  var html = document.documentElement.innerHTML;
+  var gtmRe = /GTM-[A-Z0-9]{4,8}/g;
+  var m;
+  while ((m = gtmRe.exec(html)) !== null) {
+    if (results.gtmIds.indexOf(m[0]) === -1) results.gtmIds.push(m[0]);
+  }
+
+  // 4. Check dataLayer and GTM globals
+  if (window.dataLayer) results.dataLayer = true;
+  if (window.google_tag_manager) {
+    Object.keys(window.google_tag_manager).forEach(function(k) {
+      if (/^GTM-/.test(k) && results.gtmIds.indexOf(k) === -1) results.gtmIds.push(k);
+    });
+  }
+
+  // 5. Check known pixel globals
+  var globals = [
+    ['fbq',      'meta-pixel'],
+    ['ttq',      'tiktok'],
+    ['pintrk',   'pinterest'],
+    ['snaptr',   'snapchat'],
+    ['_learnq',  'klaviyo'],
+    ['uetq',     'msads'],
+    ['hj',       'hotjar'],
+    ['heap',     'heap'],
+    ['Intercom', 'intercom'],
+    ['zE',       'zendesk'],
+    ['hsq',      'hubspot'],
+    ['analytics','segment'],
+    ['Criteo',   'criteo'],
+    ['attentive','attentive'],
+    ['clarity',  'clarity'],
+  ];
+  globals.forEach(function(g) {
+    if (window[g[0]] !== undefined) results.globals.push(g[1]);
+  });
+
+  // 6. Check for Noticeify
+  results.noticeify = !!(window.Noticeify || document.querySelector('script[data-client-id]'));
+
+  // Post results back to parent
+  window.parent.postMessage({ type: 'NFY_SCAN_RESULT', data: results }, '*');
+})();
+`;
+
+      // Create iframe and inject it
       const iframe = document.createElement('iframe');
-      iframe.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;top:-9999px';
+      iframe.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;top:-9999px;left:-9999px';
       iframe.src = rawUrl;
-      
-      const timer = setTimeout(() => {
-        document.body.removeChild(iframe);
-        resolve([...ids]);
-      }, 12000);
+      let timer;
+
+      // Listen for the postMessage from the injected script
+      function onMessage(e) {
+        if (!e.data || e.data.type !== 'NFY_SCAN_RESULT') return;
+        clearTimeout(timer);
+        window.removeEventListener('message', onMessage);
+        try { document.body.removeChild(iframe); } catch {}
+        resolve(e.data.data);
+      }
+      window.addEventListener('message', onMessage);
 
       iframe.onload = () => {
-        // Try to read iframe content (works if same-origin, fails cross-origin)
+        // Inject the detection script after the page loads
         try {
-          const iframeHtml = iframe.contentDocument?.documentElement?.innerHTML || '';
-          const re = /GTM-[A-Z0-9]{4,8}/g;
-          let m;
-          while ((m = re.exec(iframeHtml)) !== null) ids.add(m[0]);
+          // Same-origin: can inject directly
+          const s = iframe.contentDocument.createElement('script');
+          s.textContent = INJECTED_SCRIPT;
+          iframe.contentDocument.head.appendChild(s);
         } catch {
-          // Cross-origin — can't read HTML directly.
-          // But the GTM script will have fired and pushed to dataLayer.
-          // Check if window.google_tag_manager was populated.
+          // Cross-origin: can't inject directly.
+          // Still try to read window globals via postMessage bridge
           try {
-            const gtm = iframe.contentWindow?.google_tag_manager;
-            if (gtm) Object.keys(gtm).filter(k => k.startsWith('GTM-')).forEach(k => ids.add(k));
+            iframe.contentWindow.postMessage({ type: 'NFY_PING' }, '*');
           } catch {}
+          // Fall back: read what we can from the iframe window object
+          try {
+            const gtm = iframe.contentWindow.google_tag_manager;
+            if (gtm) {
+              Object.keys(gtm).filter(k => /^GTM-/.test(k)).forEach(k => found.gtmIds.push(k));
+            }
+          } catch {}
+          // Can't read scripts cross-origin — proceed with what we have
+          clearTimeout(timer);
+          window.removeEventListener('message', onMessage);
+          try { document.body.removeChild(iframe); } catch {}
+          resolve(found);
         }
-        clearTimeout(timer);
-        document.body.removeChild(iframe);
-        resolve([...ids]);
       };
 
       iframe.onerror = () => {
         clearTimeout(timer);
+        window.removeEventListener('message', onMessage);
         try { document.body.removeChild(iframe); } catch {}
-        resolve([...ids]);
+        resolve(found);
       };
+
+      timer = setTimeout(() => {
+        window.removeEventListener('message', onMessage);
+        try { document.body.removeChild(iframe); } catch {}
+        // On timeout, try to read globals before giving up
+        try {
+          const gtm = iframe.contentWindow?.google_tag_manager;
+          if (gtm) Object.keys(gtm).filter(k => /^GTM-/.test(k)).forEach(k => found.gtmIds.push(k));
+        } catch {}
+        resolve(found);
+      }, TIMEOUT_MS);
 
       document.body.appendChild(iframe);
     });
 
-    // ── Step 2: Fetch GTM container JS directly from browser ─────────────
-    // GTM containers are served by Google's CDN with Access-Control-Allow-Origin: *
-    // This always works from a browser regardless of the target site's bot protection.
-
+    // ── Process iframe scan results ───────────────────────────────────────
     const VENDOR_PATTERNS_CLIENT = [
-      { id:'meta-pixel',  name:'Meta Pixel',        category:'marketing', risk:'critical', re:[/connect\.facebook\.net/,/fbevents/,/fbq/] },
-      { id:'google-ads',  name:'Google Ads',         category:'marketing', risk:'critical', re:[/googleads\.g\.doubleclick/,/AW-\d{8}/,/'conversion'/] },
-      { id:'ga4',         name:'Google Analytics 4', category:'analytics', risk:'high',     re:[/analytics\.google\.com/,/G-[A-Z0-9]{6}/,/'config'/] },
-      { id:'klaviyo',     name:'Klaviyo',            category:'marketing', risk:'high',     re:[/klaviyo/i,/_learnq/] },
-      { id:'tiktok',      name:'TikTok Pixel',       category:'marketing', risk:'high',     re:[/tiktok/i,/ttq/] },
-      { id:'msads',       name:'Microsoft Ads',      category:'marketing', risk:'high',     re:[/bat\.bing/,/uetq/] },
-      { id:'pinterest',   name:'Pinterest Tag',      category:'marketing', risk:'high',     re:[/ct\.pinterest/,/pintrk/] },
-      { id:'snapchat',    name:'Snapchat Pixel',     category:'marketing', risk:'high',     re:[/sc-static\.net/,/snaptr/] },
-      { id:'hotjar',      name:'Hotjar',             category:'analytics', risk:'moderate', re:[/hotjar/i,/_hjSettings/] },
-      { id:'zendesk',     name:'Zendesk',            category:'support',   risk:'moderate', re:[/zdassets/,/zendesk/i] },
-      { id:'intercom',    name:'Intercom',           category:'support',   risk:'moderate', re:[/intercom/i,/intercomSettings/] },
-      { id:'hubspot',     name:'HubSpot',            category:'marketing', risk:'high',     re:[/hs-scripts/,/hsq/] },
-      { id:'attentive',   name:'Attentive',          category:'marketing', risk:'high',     re:[/attn\.tv/,/attentive/i] },
-      { id:'criteo',      name:'Criteo',             category:'marketing', risk:'critical', re:[/criteo/i] },
-      { id:'clarity',     name:'Microsoft Clarity',  category:'analytics', risk:'moderate', re:[/clarity\.ms/] },
+      { id:'meta-pixel',  name:'Meta Pixel',         category:'marketing', risk:'critical',
+        srcPatterns:[/connect\.facebook\.net/,/facebook\.net\/en_US\/fbevents/],
+        inlinePatterns:[/fbq\s*\(/,/facebook.*pixel/i] },
+      { id:'google-ads',  name:'Google Ads',          category:'marketing', risk:'critical',
+        srcPatterns:[/googleads\.g\.doubleclick\.net/,/googlesyndication/],
+        inlinePatterns:[/AW-\d{8,}/,/gtag.*conversion/] },
+      { id:'ga4',         name:'Google Analytics 4',  category:'analytics', risk:'high',
+        srcPatterns:[/analytics\.google\.com\/g\/collect/,/google-analytics\.com/],
+        inlinePatterns:[/G-[A-Z0-9]{6,}/,/gtag.*config/] },
+      { id:'klaviyo',     name:'Klaviyo',             category:'marketing', risk:'high',
+        srcPatterns:[/static\.klaviyo\.com/,/a\.klaviyo\.com/],
+        inlinePatterns:[/klaviyo/i,/_learnq/] },
+      { id:'tiktok',      name:'TikTok Pixel',        category:'marketing', risk:'high',
+        srcPatterns:[/analytics\.tiktok\.com/,/ads\.tiktok\.com/],
+        inlinePatterns:[/ttq\s*\./,/TiktokAnalyticsObject/,/tiktok.*pixel/i] },
+      { id:'msads',       name:'Microsoft Ads (UET)', category:'marketing', risk:'high',
+        srcPatterns:[/bat\.bing\.com/],
+        inlinePatterns:[/window\.uetq/,/bat\.bing/] },
+      { id:'pinterest',   name:'Pinterest Tag',       category:'marketing', risk:'high',
+        srcPatterns:[/ct\.pinterest\.com/],
+        inlinePatterns:[/pintrk\s*\(/] },
+      { id:'snapchat',    name:'Snapchat Pixel',      category:'marketing', risk:'high',
+        srcPatterns:[/sc-static\.net/,/tr\.snapchat\.com/],
+        inlinePatterns:[/snaptr\s*\(/] },
+      { id:'hotjar',      name:'Hotjar',              category:'analytics', risk:'moderate',
+        srcPatterns:[/static\.hotjar\.com/,/vars\.hotjar\.com/],
+        inlinePatterns:[/hjid/,/_hjSettings/] },
+      { id:'zendesk',     name:'Zendesk Chat',        category:'support',   risk:'moderate',
+        srcPatterns:[/static\.zdassets\.com/],
+        inlinePatterns:[/zE\s*\(/] },
+      { id:'intercom',    name:'Intercom',            category:'support',   risk:'moderate',
+        srcPatterns:[/widget\.intercom\.io/,/js\.intercomcdn\.com/],
+        inlinePatterns:[/Intercom\s*\(/,/intercomSettings/] },
+      { id:'hubspot',     name:'HubSpot',             category:'marketing', risk:'high',
+        srcPatterns:[/js\.hs-scripts\.com/,/hs-analytics\.net/],
+        inlinePatterns:[/hsq\s*\.push/] },
+      { id:'heap',        name:'Heap Analytics',      category:'analytics', risk:'moderate',
+        srcPatterns:[/cdn\.heapanalytics\.com/],
+        inlinePatterns:[/heap\.load\s*\(/] },
+      { id:'segment',     name:'Segment',             category:'analytics', risk:'moderate',
+        srcPatterns:[/cdn\.segment\.com/,/cdn\.segment\.io/],
+        inlinePatterns:[/analytics\.load\s*\(/,/analytics\.identify/] },
+      { id:'attentive',   name:'Attentive',           category:'marketing', risk:'high',
+        srcPatterns:[/cdn\.attn\.tv/],
+        inlinePatterns:[/__attentive/,/attentive\.com/i] },
+      { id:'criteo',      name:'Criteo',              category:'marketing', risk:'critical',
+        srcPatterns:[/static\.criteo\.net/,/dis\.criteo\.com/],
+        inlinePatterns:[/Criteo\s*\./,/criteo_q/] },
+      { id:'clarity',     name:'Microsoft Clarity',  category:'analytics', risk:'moderate',
+        srcPatterns:[/clarity\.ms/],
+        inlinePatterns:[/clarity\s*\(\s*['"]set['"]/] },
+      { id:'yotpo',       name:'Yotpo',               category:'analytics', risk:'low',
+        srcPatterns:[/staticw2\.yotpo\.com/],
+        inlinePatterns:[/yotpo/i] },
+      { id:'drip',        name:'Drip',                category:'marketing', risk:'high',
+        srcPatterns:[/tag\.getdrip\.com/],
+        inlinePatterns:[/getdrip/i] },
     ];
 
     const GTM_TAG_MAP_CLIENT = {
       awct:'google-ads', flc:'google-ads', gaawc:'ga4', ua:'ga4', googtag:'ga4',
       sp:'meta-pixel', fbevents:'meta-pixel', tiktokPixel:'tiktok',
       klaviyo:'klaviyo', hsa:'hotjar', zopim:'zendesk', intercom:'intercom',
-      hs:'hubspot', criteo:'criteo',
+      hs:'hubspot', criteo:'criteo', attentive:'attentive',
     };
 
-    let allFindings = [];
-    let containersScanned = [];
+    // Match scripts from iframe
+    const detectedVendors = new Map();
 
-    if (gtmIds.length > 0) {
-      step(`Found GTM container${gtmIds.length > 1 ? 's' : ''}: ${gtmIds.join(', ')} — fetching tag inventory…`);
+    // From injected script results (scripts array contains src URLs and INLINE: content)
+    for (const entry of (scanResults.scripts || [])) {
+      const isInline = entry.startsWith('INLINE:');
+      const content  = isInline ? entry.slice(7) : entry;
 
-      for (const gtmId of gtmIds) {
-        try {
-          const gtmUrl = `https://www.googletagmanager.com/gtm.js?id=${gtmId}`;
-          const resp = await fetch(gtmUrl, { signal: AbortSignal.timeout(10000) });
-          if (!resp.ok) { step(`⚠ Could not fetch ${gtmId} (${resp.status})`); continue; }
-          const gtmJs = await resp.text();
-
-          containersScanned.push(gtmId);
-
-          // Find vendor patterns in container JS
-          const foundInGTM = new Set();
-
-          // Match tag type strings
-          const typeRe = /"function"\s*:\s*"([^"]+)"/g;
-          let m;
-          while ((m = typeRe.exec(gtmJs)) !== null) {
-            const vid = GTM_TAG_MAP_CLIENT[m[1]];
-            if (vid) foundInGTM.add(vid);
-          }
-
-          // Match vendor patterns in JS text
-          for (const v of VENDOR_PATTERNS_CLIENT) {
-            if (v.re.some(re => re.test(gtmJs))) foundInGTM.add(v.id);
-          }
-
-          const vendorNames = [...foundInGTM].map(id => VENDOR_PATTERNS_CLIENT.find(v => v.id === id)?.name || id);
-          if (vendorNames.length > 0) {
-            step(`${gtmId}: detected ${vendorNames.join(', ')}`);
-          } else {
-            step(`${gtmId}: no recognisable vendor tags found`);
-          }
-
-          // Check for Noticeify and GCM in GTM container
-          const noticeifyInGTM = /noticeify/i.test(gtmJs);
-          const gcmInGTM = /consent.*default/i.test(gtmJs);
-
-          for (const vid of foundInGTM) {
-            const v = VENDOR_PATTERNS_CLIENT.find(x => x.id === vid);
-            if (!v) continue;
-            allFindings.push({
-              vendorId:          vid,
-              vendorName:        v.name,
-              category:          v.category,
-              risk:              v.risk,
-              detectedVia:       `GTM container: ${gtmId}`,
-              firesBeforeConsent: !noticeifyInGTM && !gcmInGTM,
-              inGTM:             true,
-              pagesDetectedOn:   [],
-            });
-          }
-        } catch (err) {
-          step(`⚠ Error reading ${gtmId}: ${err.message}`);
+      for (const v of VENDOR_PATTERNS_CLIENT) {
+        if (detectedVendors.has(v.id)) continue;
+        const patterns = isInline ? v.inlinePatterns : v.srcPatterns;
+        if (patterns.some(re => re.test(content))) {
+          detectedVendors.set(v.id, {
+            ...v,
+            detectedVia: isInline ? 'inline script' : `script src: ${content.replace(/\?.*$/, '').slice(0, 60)}`,
+            inGTM: false,
+          });
         }
       }
-    } else {
-      step('⚠ No GTM container found — could not identify tracking scripts');
-      step('For a full scan, temporarily disable bot protection or paste your theme.liquid source below');
     }
 
+    // From detected globals (fbq, ttq, etc. found in window)
+    for (const globalId of (scanResults.globals || [])) {
+      if (!detectedVendors.has(globalId)) {
+        const v = VENDOR_PATTERNS_CLIENT.find(x => x.id === globalId);
+        if (v) detectedVendors.set(v.id, { ...v, detectedVia: 'window global', inGTM: false });
+      }
+    }
+
+    const gtmIds = [...new Set(scanResults.gtmIds || [])];
+    if (gtmIds.length > 0) {
+      step(`GTM container${gtmIds.length > 1 ? 's' : ''} found: ${gtmIds.join(', ')} — reading tag inventory…`);
+    } else if (detectedVendors.size > 0) {
+      step(`Found ${detectedVendors.size} tracking script${detectedVendors.size !== 1 ? 's' : ''} — checking consent gating…`);
+    } else {
+      step('Checking page for tracking scripts…');
+    }
+
+    // ── APPROACH 2: Fetch GTM container JS from browser ───────────────────
+    // GTM containers are served by Google with Access-Control-Allow-Origin: *
+    // This gives us the full tag inventory including scripts outside GTM's DOM output
+    const containersScanned = [];
+    for (const gtmId of gtmIds) {
+      try {
+        step(`Fetching ${gtmId} tag inventory…`);
+        const resp = await fetch(`https://www.googletagmanager.com/gtm.js?id=${gtmId}`, {
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!resp.ok) { step(`⚠ Could not fetch ${gtmId}`); continue; }
+        const gtmJs = await resp.text();
+        containersScanned.push(gtmId);
+
+        // Match tag types
+        const typeRe = /"function"\s*:\s*"([^"]+)"/g;
+        let m;
+        while ((m = typeRe.exec(gtmJs)) !== null) {
+          const vid = GTM_TAG_MAP_CLIENT[m[1]];
+          if (vid && !detectedVendors.has(vid)) {
+            const v = VENDOR_PATTERNS_CLIENT.find(x => x.id === vid);
+            if (v) detectedVendors.set(vid, { ...v, detectedVia: `GTM tag: ${gtmId}`, inGTM: true });
+          }
+        }
+        // Also scan GTM JS text for vendor signatures
+        for (const v of VENDOR_PATTERNS_CLIENT) {
+          if (detectedVendors.has(v.id)) continue;
+          const allPatterns = [...v.srcPatterns, ...v.inlinePatterns];
+          if (allPatterns.some(re => re.test(gtmJs))) {
+            detectedVendors.set(v.id, { ...v, detectedVia: `GTM container: ${gtmId}`, inGTM: true });
+          }
+        }
+
+        const names = [...detectedVendors.values()].filter(v => v.detectedVia.includes(gtmId)).map(v => v.name);
+        if (names.length) step(`${gtmId}: found ${names.join(', ')}`);
+        else step(`${gtmId}: no recognised vendor tags`);
+
+      } catch (err) {
+        step(`⚠ Error reading ${gtmId}: ${err.message}`);
+      }
+    }
+
+    // ── Build findings ────────────────────────────────────────────────────
+    setProgress(95, barId, lblId);
+
+    const noticeifyOn = scanResults.noticeify || false;
+    if (noticeifyOn) step('✓ Noticeify consent loader detected');
+    else if (detectedVendors.size > 0) step('⚠ Noticeify not detected — assessing pre-consent exposure…');
+
+    const findings = [];
+    for (const [id, vendor] of detectedVendors) {
+      findings.push({
+        vendorId:           id,
+        vendorName:         vendor.name,
+        category:           vendor.category,
+        risk:               vendor.risk,
+        detectedVia:        vendor.detectedVia,
+        firesBeforeConsent: !noticeifyOn,
+        inGTM:              vendor.inGTM,
+        pagesDetectedOn:    [rawUrl],
+      });
+    }
+
+    // Sort critical first
+    const riskOrder = { critical:0, high:1, moderate:2, low:3 };
+    findings.sort((a, b) =>
+      (a.firesBeforeConsent !== b.firesBeforeConsent ? (a.firesBeforeConsent ? -1 : 1) : 0) ||
+      (riskOrder[a.risk] ?? 9) - (riskOrder[b.risk] ?? 9)
+    );
+
+    const preCount = findings.filter(f => f.firesBeforeConsent).length;
     setProgress(100, barId, lblId);
 
-    if (allFindings.length === 0 && gtmIds.length === 0) {
-      // Last resort: show paste-HTML option
-      showPasteOption(logId, domain, onResult, onError, step);
-      return;
+    if (findings.length === 0) {
+      // No scripts found at all — offer paste fallback
+      if (gtmIds.length === 0) {
+        step('⚠ Could not detect scripts — site may block iframes');
+        showPasteOption(logId, domain, onResult, onError, step);
+        return;
+      }
+      step('✓ No third-party tracking scripts detected');
+    } else {
+      step(`Analysis complete — ${preCount} pre-consent issue${preCount !== 1 ? 's' : ''} across ${findings.length} vendor${findings.length !== 1 ? 's' : ''}`);
     }
-
-    const preCount = allFindings.filter(f => f.firesBeforeConsent).length;
-    step(`Analysis complete — ${preCount} pre-consent issue${preCount !== 1 ? 's' : ''} found across ${allFindings.length} vendors`, 100);
 
     onResult({
       domain,
-      targetUrl: rawUrl,
-      pagesScanned:       0,
+      targetUrl:          rawUrl,
+      pagesScanned:       1,
       gtmContainers:      containersScanned,
-      noticeifyInstalled: false,
+      noticeifyInstalled: noticeifyOn,
       gcmConfigured:      false,
-      totalVendors:       allFindings.length,
+      totalVendors:       findings.length,
       preConsentCount:    preCount,
       botBlocked:         true,
-      findings:           allFindings,
+      findings,
     });
   }
 
