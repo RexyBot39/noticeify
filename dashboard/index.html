@@ -1586,80 +1586,180 @@ function runRealScan({ urlInput, logId, barId, lblId, onResult, onError }) {
     logScanStep(msg, null, logId);
   }
 
-  // Client-side scan: fetch HTML in browser (bypasses Cloudflare), send to API for analysis
+  // Browser-native GTM scan — works on Cloudflare-protected sites
+  // The Vercel server IP is blocked, but:
+  // 1. googletagmanager.com serves GTM container JS publicly with CORS: * 
+  // 2. We can inject a hidden script tag to load GTM and intercept its dataLayer
+  // 3. We can also directly fetch the GTM container JS (public, no auth)
   async function clientSideScan() {
-    step('Site has bot protection — switching to browser-assisted scan…');
-    step('Fetching page HTML directly from your browser…');
+    step('Site has bot protection — switching to browser-native GTM scan…');
 
     let domain = rawUrl;
     try { domain = new URL(rawUrl).hostname.replace(/^www\./, ''); } catch {}
 
-    // Fetch homepage HTML via browser (no Cloudflare restriction)
-    let html = '';
-    try {
-      const resp = await fetch(rawUrl, { mode: 'no-cors', credentials: 'omit' });
-      // no-cors returns opaque response — we can't read it. Use a different approach.
-    } catch {}
+    // ── Step 1: Try to find GTM ID from the site ──────────────────────────
+    // Use a hidden iframe to load the page in the user's actual browser context.
+    // The browser (not Vercel) makes the request — Cloudflare allows it.
+    step('Loading site in browser context to find GTM container ID…');
 
-    // Use iframe + postMessage to extract script tags from the page
-    // Since we can't read cross-origin HTML directly, we send the URL to our
-    // analyze endpoint with a flag to use allorigins.win as a proxy
-    step('Routing through fetch proxy…');
+    const gtmIds = await new Promise((resolve) => {
+      const ids = new Set();
+      const iframe = document.createElement('iframe');
+      iframe.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;top:-9999px';
+      iframe.src = rawUrl;
+      
+      const timer = setTimeout(() => {
+        document.body.removeChild(iframe);
+        resolve([...ids]);
+      }, 12000);
 
-    // Try multiple proxies in order
-    const proxies = [
-      async (u) => {
-        const r = await fetch(`https://corsproxy.io/?${encodeURIComponent(u)}`, { signal: AbortSignal.timeout(12000) });
-        if (!r.ok) throw new Error('corsproxy failed');
-        return r.text();
-      },
-      async (u) => {
-        const r = await fetch(`https://api.allorigins.win/get?url=${encodeURIComponent(u)}`, { signal: AbortSignal.timeout(12000) });
-        if (!r.ok) throw new Error('allorigins failed');
-        const d = await r.json(); return d.contents || '';
-      },
-      async (u) => {
-        const r = await fetch(`https://thingproxy.freeboard.io/fetch/${u}`, { signal: AbortSignal.timeout(12000) });
-        if (!r.ok) throw new Error('thingproxy failed');
-        return r.text();
-      },
+      iframe.onload = () => {
+        // Try to read iframe content (works if same-origin, fails cross-origin)
+        try {
+          const iframeHtml = iframe.contentDocument?.documentElement?.innerHTML || '';
+          const re = /GTM-[A-Z0-9]{4,8}/g;
+          let m;
+          while ((m = re.exec(iframeHtml)) !== null) ids.add(m[0]);
+        } catch {
+          // Cross-origin — can't read HTML directly.
+          // But the GTM script will have fired and pushed to dataLayer.
+          // Check if window.google_tag_manager was populated.
+          try {
+            const gtm = iframe.contentWindow?.google_tag_manager;
+            if (gtm) Object.keys(gtm).filter(k => k.startsWith('GTM-')).forEach(k => ids.add(k));
+          } catch {}
+        }
+        clearTimeout(timer);
+        document.body.removeChild(iframe);
+        resolve([...ids]);
+      };
+
+      iframe.onerror = () => {
+        clearTimeout(timer);
+        try { document.body.removeChild(iframe); } catch {}
+        resolve([...ids]);
+      };
+
+      document.body.appendChild(iframe);
+    });
+
+    // ── Step 2: Fetch GTM container JS directly from browser ─────────────
+    // GTM containers are served by Google's CDN with Access-Control-Allow-Origin: *
+    // This always works from a browser regardless of the target site's bot protection.
+
+    const VENDOR_PATTERNS_CLIENT = [
+      { id:'meta-pixel',  name:'Meta Pixel',        category:'marketing', risk:'critical', re:[/connect\.facebook\.net/,/fbevents/,/fbq/] },
+      { id:'google-ads',  name:'Google Ads',         category:'marketing', risk:'critical', re:[/googleads\.g\.doubleclick/,/AW-\d{8}/,/'conversion'/] },
+      { id:'ga4',         name:'Google Analytics 4', category:'analytics', risk:'high',     re:[/analytics\.google\.com/,/G-[A-Z0-9]{6}/,/'config'/] },
+      { id:'klaviyo',     name:'Klaviyo',            category:'marketing', risk:'high',     re:[/klaviyo/i,/_learnq/] },
+      { id:'tiktok',      name:'TikTok Pixel',       category:'marketing', risk:'high',     re:[/tiktok/i,/ttq/] },
+      { id:'msads',       name:'Microsoft Ads',      category:'marketing', risk:'high',     re:[/bat\.bing/,/uetq/] },
+      { id:'pinterest',   name:'Pinterest Tag',      category:'marketing', risk:'high',     re:[/ct\.pinterest/,/pintrk/] },
+      { id:'snapchat',    name:'Snapchat Pixel',     category:'marketing', risk:'high',     re:[/sc-static\.net/,/snaptr/] },
+      { id:'hotjar',      name:'Hotjar',             category:'analytics', risk:'moderate', re:[/hotjar/i,/_hjSettings/] },
+      { id:'zendesk',     name:'Zendesk',            category:'support',   risk:'moderate', re:[/zdassets/,/zendesk/i] },
+      { id:'intercom',    name:'Intercom',           category:'support',   risk:'moderate', re:[/intercom/i,/intercomSettings/] },
+      { id:'hubspot',     name:'HubSpot',            category:'marketing', risk:'high',     re:[/hs-scripts/,/hsq/] },
+      { id:'attentive',   name:'Attentive',          category:'marketing', risk:'high',     re:[/attn\.tv/,/attentive/i] },
+      { id:'criteo',      name:'Criteo',             category:'marketing', risk:'critical', re:[/criteo/i] },
+      { id:'clarity',     name:'Microsoft Clarity',  category:'analytics', risk:'moderate', re:[/clarity\.ms/] },
     ];
 
-    let lastErr = '';
-    for (const proxy of proxies) {
-      try {
-        html = await proxy(rawUrl);
-        if (html && html.length > 200) break;
-      } catch (e) { lastErr = e.message; html = ''; }
+    const GTM_TAG_MAP_CLIENT = {
+      awct:'google-ads', flc:'google-ads', gaawc:'ga4', ua:'ga4', googtag:'ga4',
+      sp:'meta-pixel', fbevents:'meta-pixel', tiktokPixel:'tiktok',
+      klaviyo:'klaviyo', hsa:'hotjar', zopim:'zendesk', intercom:'intercom',
+      hs:'hubspot', criteo:'criteo',
+    };
+
+    let allFindings = [];
+    let containersScanned = [];
+
+    if (gtmIds.length > 0) {
+      step(`Found GTM container${gtmIds.length > 1 ? 's' : ''}: ${gtmIds.join(', ')} — fetching tag inventory…`);
+
+      for (const gtmId of gtmIds) {
+        try {
+          const gtmUrl = `https://www.googletagmanager.com/gtm.js?id=${gtmId}`;
+          const resp = await fetch(gtmUrl, { signal: AbortSignal.timeout(10000) });
+          if (!resp.ok) { step(`⚠ Could not fetch ${gtmId} (${resp.status})`); continue; }
+          const gtmJs = await resp.text();
+
+          containersScanned.push(gtmId);
+
+          // Find vendor patterns in container JS
+          const foundInGTM = new Set();
+
+          // Match tag type strings
+          const typeRe = /"function"\s*:\s*"([^"]+)"/g;
+          let m;
+          while ((m = typeRe.exec(gtmJs)) !== null) {
+            const vid = GTM_TAG_MAP_CLIENT[m[1]];
+            if (vid) foundInGTM.add(vid);
+          }
+
+          // Match vendor patterns in JS text
+          for (const v of VENDOR_PATTERNS_CLIENT) {
+            if (v.re.some(re => re.test(gtmJs))) foundInGTM.add(v.id);
+          }
+
+          const vendorNames = [...foundInGTM].map(id => VENDOR_PATTERNS_CLIENT.find(v => v.id === id)?.name || id);
+          if (vendorNames.length > 0) {
+            step(`${gtmId}: detected ${vendorNames.join(', ')}`);
+          } else {
+            step(`${gtmId}: no recognisable vendor tags found`);
+          }
+
+          // Check for Noticeify and GCM in GTM container
+          const noticeifyInGTM = /noticeify/i.test(gtmJs);
+          const gcmInGTM = /consent.*default/i.test(gtmJs);
+
+          for (const vid of foundInGTM) {
+            const v = VENDOR_PATTERNS_CLIENT.find(x => x.id === vid);
+            if (!v) continue;
+            allFindings.push({
+              vendorId:          vid,
+              vendorName:        v.name,
+              category:          v.category,
+              risk:              v.risk,
+              detectedVia:       `GTM container: ${gtmId}`,
+              firesBeforeConsent: !noticeifyInGTM && !gcmInGTM,
+              inGTM:             true,
+              pagesDetectedOn:   [],
+            });
+          }
+        } catch (err) {
+          step(`⚠ Error reading ${gtmId}: ${err.message}`);
+        }
+      }
+    } else {
+      step('⚠ No GTM container found — could not identify tracking scripts');
+      step('For a full scan, temporarily disable bot protection or paste your theme.liquid source below');
     }
 
-    if (!html || html.length < 200) {
-      onError('Could not fetch ' + domain + ' through any proxy — Cloudflare is blocking all automated access to this site. The scanner works best on sites without aggressive bot protection.');
+    setProgress(100, barId, lblId);
+
+    if (allFindings.length === 0 && gtmIds.length === 0) {
+      // Last resort: show paste-HTML option
+      showPasteOption(logId, domain, onResult, onError, step);
       return;
     }
 
-    if (!html || html.length < 200) {
-      onError('The page returned no content. The site may be blocking automated access.');
-      return;
-    }
+    const preCount = allFindings.filter(f => f.firesBeforeConsent).length;
+    step(`Analysis complete — ${preCount} pre-consent issue${preCount !== 1 ? 's' : ''} found across ${allFindings.length} vendors`, 100);
 
-    step('Page HTML retrieved — analysing vendor scripts…', 60);
-
-    try {
-      const analyzeResp = await fetch(`${API_BASE}/api/v1/scan/analyze`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: rawUrl, html, domain }),
-        signal: AbortSignal.timeout(20000),
-      });
-      if (!analyzeResp.ok) throw new Error(`API error ${analyzeResp.status}`);
-      const result = await analyzeResp.json();
-      setProgress(100, barId, lblId);
-      step(`Analysis complete — ${result.preConsentCount} pre-consent issue${result.preConsentCount !== 1 ? 's' : ''} found across ${result.totalVendors} vendors`, 100);
-      onResult(result);
-    } catch (err) {
-      onError('Analysis failed: ' + err.message);
-    }
+    onResult({
+      domain,
+      targetUrl: rawUrl,
+      pagesScanned:       0,
+      gtmContainers:      containersScanned,
+      noticeifyInstalled: false,
+      gcmConfigured:      false,
+      totalVendors:       allFindings.length,
+      preConsentCount:    preCount,
+      botBlocked:         true,
+      findings:           allFindings,
+    });
   }
 
   // Try server-side SSE scan first
@@ -1976,6 +2076,54 @@ function pubScanAgain() {
     +'<g transform="translate(395,80)"><rect class="r-cur" x="0" y="0" width="6" height="11" fill="#0023B0"/></g>'
     +'</svg>';
 })();
+
+// ── Paste-source fallback for fully bot-protected sites ──────────────────
+function showPasteOption(logId, domain, onResult, onError, step) {
+  const log = document.getElementById(logId);
+  if (!log) return;
+
+  const wrapper = document.createElement('div');
+  wrapper.style.cssText = 'margin-top:12px;padding:12px 14px;background:var(--bg2,var(--bg3));border-radius:var(--r);border:.5px solid var(--b2)';
+  wrapper.innerHTML = `
+    <div style="font-size:12px;font-weight:500;margin-bottom:6px">Paste your page source to complete the scan</div>
+    <p style="font-size:11px;color:var(--text2);margin-bottom:8px;line-height:1.5">
+      ${escHtml(domain)} has strict bot protection. Open your site, press <kbd>Cmd+U</kbd> (Mac) or 
+      <kbd>Ctrl+U</kbd> (Windows) to view source, select all, and paste it here.
+    </p>
+    <textarea id="paste-html-input" placeholder="Paste page source here…"
+      style="width:100%;min-height:80px;font-size:11px;font-family:var(--mono);padding:8px;
+             border-radius:var(--r);border:.5px solid var(--b2);background:var(--bg);
+             color:var(--text);resize:vertical;margin-bottom:8px"></textarea>
+    <button class="btn btn-g btn-sm" id="paste-scan-btn">Analyse pasted source</button>
+  `;
+  log.appendChild(wrapper);
+
+  document.getElementById('paste-scan-btn').onclick = async () => {
+    const pastedHtml = document.getElementById('paste-html-input').value.trim();
+    if (!pastedHtml || pastedHtml.length < 200) {
+      step('⚠ Please paste at least some page source first');
+      return;
+    }
+    wrapper.remove();
+    step('Analysing pasted source…', 60);
+
+    try {
+      const resp = await fetch(`${API_BASE}/api/v1/scan/analyze`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: 'https://' + domain, html: pastedHtml, domain }),
+        signal: AbortSignal.timeout(20000),
+      });
+      if (!resp.ok) throw new Error(`API error ${resp.status}`);
+      const result = await resp.json();
+      setProgress(100);
+      step(`Analysis complete — ${result.preConsentCount} pre-consent issue${result.preConsentCount !== 1 ? 's' : ''} found`, 100);
+      onResult(result);
+    } catch (err) {
+      onError('Analysis failed: ' + err.message);
+    }
+  };
+}
 </script>
 
 </body>
