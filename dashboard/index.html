@@ -1791,13 +1791,28 @@ function runRealScan({ urlInput, logId, barId, lblId, onResult, onError }) {
     } catch (err) { onError('Parse error: ' + err.message); }
   });
 
+  // Listen for named 'error' SSE event sent by the server (e.g. bot-blocked, scan failed)
+  let serverErrorMsg = '';
+  evtSource.addEventListener('error', (e) => {
+    try { serverErrorMsg = JSON.parse(e.data).message || ''; } catch {}
+  });
+
+  // onerror fires when the connection closes unexpectedly OR after a named error event
   evtSource.onerror = () => {
     evtSource.close();
-    onError('Connection error — could not reach the scanner API. Please try again.');
+    clearTimeout(timeout);
+    // If the server sent a named error event, show that message, not the generic one
+    if (serverErrorMsg) {
+      onError(serverErrorMsg);
+    } else {
+      // Connection truly failed (CORS, network, timeout) — fall back to client-side GTM scan
+      clientSideScan();
+    }
   };
 
   const timeout = setTimeout(() => { evtSource.close(); onError('Scan timed out — the site may be slow to respond. Try again.'); }, 55000);
   evtSource.addEventListener('result', () => clearTimeout(timeout));
+  evtSource.addEventListener('error',  () => clearTimeout(timeout));
 
   return { close: () => { cancelled = true; evtSource.close(); clearTimeout(timeout); } };
 }
