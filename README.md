@@ -251,6 +251,27 @@ npm install
 DATABASE_URL=postgres://... IP_HASH_SALT=your-secret npm start
 ```
 
+### Embed banner for other sites
+
+Sites other than 39DG use a single-file build of the banner served by the API.
+It has its own logger and no 39DG vendor list (`embed/noticeify-embed.js`).
+
+```html
+<script src="https://noticeify-production.up.railway.app/api/v1/embed/noticeify.js"
+  data-client-id="nfy_discovate_prod"
+  data-privacy-url="https://discovate.ai/privacy"
+  async></script>
+```
+
+Optional attributes: `data-cookie-url`, `data-choices-url`, `data-site-name`,
+`data-gtm`, `data-ga4`. Consent events go to `POST /api/v1/embed/consent`,
+which needs no API key: the site is found by `data-client-id` and the request
+Origin must match that client's `domain` / `additional_domains`.
+
+To add a site, insert a `clients` row (see `migrations/005_site_discovate.sql`).
+After changing anything under `embed/`, run `./embed/build.sh` and commit
+`backend/public/noticeify.js`.
+
 ### Deploy to Railway
 
 The repo root has a `Dockerfile` (Node 20 + Chromium for the scanner worker) and a

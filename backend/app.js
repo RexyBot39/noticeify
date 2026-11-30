@@ -24,6 +24,7 @@ import { getGeoMetrics } from './services/consent-utils.js';
 import consentRoutes   from './routes/consent.js';
 import scannerRoutes   from './routes/scanner.js';
 import scanPublicRoutes from './routes/scan-public.js';
+import embedRoutes     from './routes/embed.js';
 import {
   startScannerWorker,
   stopScannerWorker,
@@ -122,6 +123,7 @@ const scannerRunLimit = rateLimit({
 });
 
 app.use('/api/v1/consent',        consentWriteLimit);
+app.use('/api/v1/embed/consent',  consentWriteLimit);
 app.use('/api/v1/consent/stats',  dashboardReadLimit);
 app.use('/api/v1/consent/export', dashboardReadLimit);
 app.use('/api/v1/scanner/run',    scannerRunLimit);
@@ -132,6 +134,16 @@ app.use('/api/v1/scanner/run',    scannerRunLimit);
 
 app.use('/api/v1/consent', consentRoutes);
 app.use('/api/v1/scanner', scannerRoutes);
+// Embed banner (script + consent log). Any origin may call it; the route
+// checks Origin against the site's own domains in the clients table.
+app.use('/api/v1/embed', cors({
+  origin:  '*',
+  methods: ['GET', 'POST', 'OPTIONS'],
+  allowedHeaders: ['Content-Type'],
+  maxAge: 86400,
+}));
+app.use('/api/v1/embed', express.text({ type: 'text/plain', limit: '32kb' }));
+app.use('/api/v1/embed', embedRoutes);
 // Public scan route — wide-open CORS so any origin can use EventSource
 app.use('/api/v1/scan', cors({
   origin: '*',
