@@ -234,10 +234,14 @@ backend/
 ### Apply migrations
 
 ```bash
-psql $DATABASE_URL -f backend/migrations/001_core_schema.sql
-psql $DATABASE_URL -f backend/migrations/002_triggers_and_views.sql
-psql $DATABASE_URL -f backend/migrations/003_retention_rls.sql
+cd backend
+DATABASE_URL=postgres://... npm run migrate
 ```
+
+Runs every file in `backend/migrations/` in order, once each, and records it in a
+`schema_migrations` table. For a database that was already migrated by hand with `psql`,
+set `MIGRATIONS_BASELINE` to the last file applied (e.g. `MIGRATIONS_BASELINE=004`) on the
+first run so those files are recorded instead of re-run.
 
 ### Run the API
 
@@ -246,6 +250,25 @@ cd backend
 npm install
 DATABASE_URL=postgres://... IP_HASH_SALT=your-secret npm start
 ```
+
+### Deploy to Railway
+
+The repo root has a `Dockerfile` (Node 20 + Chromium for the scanner worker) and a
+`railway.json`. On each deploy Railway builds the image, runs `npm run migrate` as the
+pre-deploy step, then starts the API and checks `GET /health`.
+
+1. Create a Railway project, add a **PostgreSQL** database, and add a service from this repo.
+2. Set these variables on the service:
+   - `DATABASE_URL` = `${{Postgres.DATABASE_URL}}`
+   - `NODE_ENV` = `production`
+   - `IP_HASH_SALT` = a long random string (required; the API won't start without it)
+   - `TRUST_PROXY` = `true`
+   - `CORS_ORIGINS` = the store origins allowed to post consent events
+   - `METRICS_TOKEN` = a long random string (otherwise `/metrics` returns 404)
+3. Railway supplies `PORT`; leave it unset.
+
+The static files (`core/`, `admin/`, `dashboard/`) and the marketing site are not part of
+this service. They stay on Cloudflare Pages / Shopify.
 
 ### Key design decisions
 

@@ -1,0 +1,12 @@
+.git
+**/node_modules
+.env
+.env.*
+!.env.example
+*.log
+index.html
+noticeify-logo.png
+admin
+dashboard
+docs
+gtm
