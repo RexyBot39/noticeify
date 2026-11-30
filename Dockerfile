@@ -23,4 +23,7 @@ COPY scanner/ scanner/
 
 WORKDIR /app/backend
 EXPOSE 3001
-CMD ["node", "app.js"]
+# Apply pending migrations, then start the API. Doing it here (not only as a
+# Railway pre-deploy step) guarantees the schema exists before the scanner
+# worker starts.
+CMD ["sh", "-c", "node scripts/migrate.js && exec node app.js"]
