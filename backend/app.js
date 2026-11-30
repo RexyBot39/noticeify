@@ -23,6 +23,7 @@ import { healthCheck } from './db/pool.js';
 import { getGeoMetrics } from './services/consent-utils.js';
 import consentRoutes   from './routes/consent.js';
 import scannerRoutes   from './routes/scanner.js';
+import scanPublicRoutes from './routes/scan-public.js';
 import {
   startScannerWorker,
   stopScannerWorker,
